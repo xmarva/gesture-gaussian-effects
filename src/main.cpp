@@ -17,7 +17,7 @@ namespace {
 const char* USAGE =
     "Usage: MagicSplats [--video FILE] [--output FILE] [--debug]\n"
     "  --video FILE   read a video file instead of the webcam\n"
-    "  --output FILE  write the result to a video file instead of showing it\n"
+    "  --output FILE  write the result to a video file; with --video, no window is opened\n"
     "  --debug        draw hand points and gesture names\n"
     "Keys: Esc - quit, D - toggle debug view\n";
 
@@ -58,17 +58,22 @@ int run(const std::string& video, const std::string& output, bool debug) {
     std::unique_ptr<HandEffects> effects;
     cv::VideoWriter writer;
     cv::Mat frame;
-    int frames = 0;
+    int frames = 0, written = 0;
+    const int64 first = cv::getTickCount();
+    int64 previous = first;
 
     while (cap.read(frame) && !frame.empty()) {
         const int64 started = cv::getTickCount();
+        // Камера отдаёт кадры неравномерно, поэтому для неё берём настоящее время
+        const double dt = camera ? (started - previous) / cv::getTickFrequency() : 1.0 / fps;
+        previous = started;
         if (camera) cv::flip(frame, frame, 1);  // как в зеркале: так проще управлять рукой
         if (!effects) effects = std::make_unique<HandEffects>(frame.size());
 
         std::vector<Hand> hands = tracker.track(frame);
         filter.update(hands);
-        effects->update(hands, 0.03f);
-        cv::addWeighted(frame, 0.7, effects->render(), 0.6, 0, frame);
+        effects->update(hands, static_cast<float>(dt));
+        frame = effects->render(frame);
         if (debug) for (const auto& hand : hands) draw_hand(frame, hand);
         ++frames;
 
@@ -78,11 +83,14 @@ int run(const std::string& video, const std::string& output, bool debug) {
                 std::cerr << "Cannot write " << output << "\n";
                 return 1;
             }
-            writer.write(frame);
-            continue;
+            // В записи с камеры повторяем кадры, чтобы скорость совпала с настоящей
+            const double seconds = (cv::getTickCount() - first) / cv::getTickFrequency();
+            const int due = camera ? std::max(written + 1, cvRound(seconds * fps)) : written + 1;
+            for (; written < due; ++written) writer.write(frame);
+            if (!camera) continue;
         }
 
-        cv::imshow("Magic Blobs", frame);
+        cv::imshow("Magic Splats", frame);
         int delay = 1;  // камера сама задаёт темп, а файл надо притормаживать
         if (!camera) {
             const double spent = (cv::getTickCount() - started) * 1000.0 / cv::getTickFrequency();
@@ -92,7 +100,7 @@ int run(const std::string& video, const std::string& output, bool debug) {
         if (key == 27) break;
         if (key == 'd' || key == 'D') debug = !debug;
     }
-    if (!output.empty()) std::cout << "Wrote " << frames << " frames to " << output << "\n";
+    if (!output.empty()) std::cout << "Wrote " << written << " frames to " << output << "\n";
     return frames > 0 ? 0 : 1;
 }
 

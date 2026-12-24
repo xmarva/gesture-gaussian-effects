@@ -22,6 +22,8 @@ configure_file(include/config.h.in config.h @ONLY)
 # Логика эффекта, общая для приложения и тестов
 add_library(magic_core STATIC
     src/Gesture.cpp
+    src/GestureEffect.cpp
+    src/GlowCanvas.cpp
     src/HandEffects.cpp
     src/HandTracker.cpp
     src/MagicBlob.cpp
@@ -45,6 +47,7 @@ if(BUILD_TESTING)
     add_executable(${PROJECT_NAME}_test
         tests/test_opencv.cpp
         tests/test_gaussian.cpp
+        tests/test_canvas.cpp
         tests/test_gesture.cpp
         tests/test_effects.cpp
         tests/test_tracker.cpp

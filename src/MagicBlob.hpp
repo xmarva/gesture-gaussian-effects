@@ -21,10 +21,3 @@ struct MagicBlob {
 // area - размер кадра, в котором движутся пятна
 std::vector<MagicBlob> create_blobs(int count, cv::Size area = cv::Size(WIDTH, HEIGHT));
 void update_blobs(std::vector<MagicBlob>& blobs, float dt, cv::Size area = cv::Size(WIDTH, HEIGHT));
-void draw_blobs(cv::Mat& overlay, const std::vector<MagicBlob>& blobs);
-cv::Mat render_blobs(const std::vector<MagicBlob>& blobs, cv::Size size);
-
-cv::Scalar hue_to_bgr(float hue);  // hue в градусах
-
-// Прибавляет к overlay (CV_8UC3) размытый круг: чем больше sigma, тем мягче край
-void draw_glow(cv::Mat& overlay, cv::Point2f position, int radius, int sigma, const cv::Scalar& color);

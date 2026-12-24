@@ -73,38 +73,3 @@ TEST(BlobTests, GroupBehavior) {
     EXPECT_LT(blobs[1].position.x, WIDTH/2 + 50) << "Group force direction error";
     EXPECT_GT(blobs[1].position.x, WIDTH/2) << "Group force too strong";
 }
-
-TEST(BlobTests, RenderMatchesFullFrameBlur) {
-    const cv::Size size(400, 300);
-    std::vector<MagicBlob> blobs = create_blobs(3);
-    update_blobs(blobs, 0.1f);
-    blobs[0].position = cv::Point2f(120, 150);
-    blobs[1].position = cv::Point2f(160.4f, 140.6f);  // пересекается с первым
-    blobs[2].position = cv::Point2f(300, 180);
-
-    cv::Mat expected = cv::Mat::zeros(size, CV_8UC3);
-    for (const auto& blob : blobs) {
-        cv::Mat layer = cv::Mat::zeros(size, CV_8UC3);
-        cv::circle(layer, blob.position, cvRound(blob.radius), blob.color, -1);
-        cv::GaussianBlur(layer, layer, cv::Size(0, 0), 15);
-        expected += layer;
-    }
-
-    cv::Mat actual = render_blobs(blobs, size);
-    EXPECT_GT(cv::norm(actual, cv::NORM_INF), 0) << "Nothing rendered";
-    // Каждый слой округляется до 8 бит, отсюда допуск в 1 уровень на пятно
-    EXPECT_LE(cv::norm(actual, expected, cv::NORM_INF), static_cast<double>(blobs.size()));
-}
-
-TEST(BlobTests, RenderClipsToFrame) {
-    const cv::Size size(200, 100);
-    std::vector<MagicBlob> blobs = create_blobs(2);
-    update_blobs(blobs, 0.1f);
-    blobs[0].position = cv::Point2f(0, 0);          // частично в кадре
-    blobs[1].position = cv::Point2f(5000, -5000);   // полностью за кадром
-
-    cv::Mat overlay = render_blobs(blobs, size);
-    EXPECT_EQ(overlay.size(), size);
-    EXPECT_GT(cv::norm(overlay.at<cv::Vec3b>(0, 0)), 0);
-    EXPECT_EQ(cv::norm(overlay.at<cv::Vec3b>(99, 199)), 0);
-}
