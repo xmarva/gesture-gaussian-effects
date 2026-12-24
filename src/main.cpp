@@ -1,98 +1,121 @@
-#include "MagicBlob.hpp"
-#include <vector>
-#include <cmath>
-#include <random>
+#include "Gesture.hpp"
+#include "HandEffects.hpp"
+#include "HandTracker.hpp"
+#include "config.h"
 
-struct MagicBlob {
-    cv::Point2f position;
-    cv::Point2f velocity;
-    cv::Scalar color;
-    float radius;
-    float hue;
-    float phase;
-};
+#include <opencv2/highgui.hpp>
+#include <opencv2/imgproc.hpp>
+#include <opencv2/videoio.hpp>
 
-const int WIDTH = 1280;
-const int HEIGHT = 720;
-const int BLOBS_COUNT = 15;
-const float MAX_SPEED = 2.5f;
-const float COLOR_SPEED = 0.02f;
-const float GROUP_FORCE = 0.015f;
-const float SPREAD_INTERVAL = 3.0f;
+#include <algorithm>
+#include <iostream>
+#include <memory>
+#include <string>
 
-std::vector<MagicBlob> create_blobs(int count) {
-    std::vector<MagicBlob> blobs;
-    std::mt19937 rng(std::random_device{}());
-    std::uniform_real_distribution<float> dist(-MAX_SPEED, MAX_SPEED);
-    
-    for (int i = 0; i < count; ++i) {
-        MagicBlob blob;
-        blob.position = cv::Point2f(WIDTH/2, HEIGHT/2);
-        blob.velocity = cv::Point2f(dist(rng), dist(rng));
-        blob.hue = static_cast<float>(i * 360 / BLOBS_COUNT);
-        blob.radius = 25.0f;
-        blob.phase = static_cast<float>(i) * 2 * CV_PI / BLOBS_COUNT;
-        blobs.push_back(blob);
+namespace {
+
+const char* USAGE =
+    "Usage: MagicSplats [--video FILE] [--output FILE] [--debug]\n"
+    "  --video FILE   read a video file instead of the webcam\n"
+    "  --output FILE  write the result to a video file instead of showing it\n"
+    "  --debug        draw hand points and gesture names\n"
+    "Keys: Esc - quit, D - toggle debug view\n";
+
+void draw_hand(cv::Mat& frame, const Hand& hand) {
+    const cv::Scalar line(255, 255, 255), dot(0, 200, 255);
+    for (int finger = 1; finger < HAND_POINTS; finger += 4) {
+        cv::line(frame, hand.at(WRIST), hand.at(finger), line, 1, cv::LINE_AA);
+        for (int i = finger; i < finger + 3; ++i) {
+            cv::line(frame, hand.at(i), hand.at(i + 1), line, 1, cv::LINE_AA);
+        }
     }
-    return blobs;
+    for (int i = 0; i < HAND_POINTS; ++i) cv::circle(frame, hand.at(i), 3, dot, -1, cv::LINE_AA);
+    cv::putText(frame, gesture_name(hand.gesture), hand.at(WRIST) + cv::Point2f(12, 0),
+                cv::FONT_HERSHEY_SIMPLEX, 0.7, dot, 2, cv::LINE_AA);
 }
 
-void update_blobs(std::vector<MagicBlob>& blobs, float dt) {
-    static float time_acc = 0;
-    time_acc += dt;
-    
-    float group_phase = 0.5f * sin(time_acc * 2 * CV_PI / SPREAD_INTERVAL) + 0.5f;
-    
-    for (auto& blob : blobs) {
-        blob.hue += COLOR_SPEED;
-        if (blob.hue > 360) blob.hue -= 360;
-        blob.color = cv::Scalar(255, 255, 255);
-        cv::cvtColor(cv::Mat(1, 1, CV_8UC3, blob.color), cv::Mat(1, 1, CV_8UC3, blob.color), 
-                    cv::COLOR_HSV2BGR_FULL, 3);
-        blob.color *= 0.7 + 0.3 * sin(blob.phase + time_acc * 3);
+int run(const std::string& video, const std::string& output, bool debug) {
+    HandTracker tracker(MODEL_DIR);
+    GestureFilter filter;
 
-        cv::Point2f to_center(WIDTH/2 - blob.position.x, HEIGHT/2 - blob.position.y);
-        float dist = cv::norm(to_center);
-        if (dist > 0) {
-            blob.velocity += GROUP_FORCE * group_phase * to_center / dist;
-        }
-
-        blob.position += blob.velocity;
-        
-        if (blob.position.x < 0 || blob.position.x > WIDTH) blob.velocity.x *= -1;
-        if (blob.position.y < 0 || blob.position.y > HEIGHT) blob.velocity.y *= -1;
+    const bool camera = video.empty();
+    cv::VideoCapture cap;
+    if (camera) {
+        cap.open(0);
+        cap.set(cv::CAP_PROP_FRAME_WIDTH, WIDTH);
+        cap.set(cv::CAP_PROP_FRAME_HEIGHT, HEIGHT);
+    } else {
+        cap.open(video);
     }
-}
+    if (!cap.isOpened()) {
+        std::cerr << "Cannot open " << (camera ? "the webcam" : video) << "\n";
+        return 1;
+    }
 
-int main() {
-    cv::VideoCapture cap(0);
-    if (!cap.isOpened()) return -1;
-    
-    cap.set(cv::CAP_PROP_FRAME_WIDTH, WIDTH);
-    cap.set(cv::CAP_PROP_FRAME_HEIGHT, HEIGHT);
-    
-    auto blobs = create_blobs(BLOBS_COUNT);
-    cv::Mat frame, overlay;
-    
-    while (true) {
-        cap >> frame;
-        if (frame.empty()) break;
-        
-        float dt = 0.03f;
-        update_blobs(blobs, dt);
-        
-        overlay = cv::Mat::zeros(frame.size(), frame.type());
-        for (const auto& blob : blobs) {
-            cv::Mat layer = cv::Mat::zeros(frame.size(), CV_8UC3);
-            cv::circle(layer, blob.position, blob.radius, blob.color, -1);
-            cv::GaussianBlur(layer, layer, cv::Size(0, 0), 15);
-            overlay += layer;
+    double fps = cap.get(cv::CAP_PROP_FPS);
+    if (!(fps > 0 && fps <= 240)) fps = 30;
+
+    std::unique_ptr<HandEffects> effects;
+    cv::VideoWriter writer;
+    cv::Mat frame;
+    int frames = 0;
+
+    while (cap.read(frame) && !frame.empty()) {
+        const int64 started = cv::getTickCount();
+        if (camera) cv::flip(frame, frame, 1);  // как в зеркале: так проще управлять рукой
+        if (!effects) effects = std::make_unique<HandEffects>(frame.size());
+
+        std::vector<Hand> hands = tracker.track(frame);
+        filter.update(hands);
+        effects->update(hands, 0.03f);
+        cv::addWeighted(frame, 0.7, effects->render(), 0.6, 0, frame);
+        if (debug) for (const auto& hand : hands) draw_hand(frame, hand);
+        ++frames;
+
+        if (!output.empty()) {
+            if (!writer.isOpened() &&
+                !writer.open(output, cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps, frame.size())) {
+                std::cerr << "Cannot write " << output << "\n";
+                return 1;
+            }
+            writer.write(frame);
+            continue;
         }
-        
-        cv::addWeighted(frame, 0.7, overlay, 0.6, 0, frame);
-        
+
         cv::imshow("Magic Blobs", frame);
-        if (cv::waitKey(30) == 27) break;
+        int delay = 1;  // камера сама задаёт темп, а файл надо притормаживать
+        if (!camera) {
+            const double spent = (cv::getTickCount() - started) * 1000.0 / cv::getTickFrequency();
+            delay = std::max(1, cvRound(1000.0 / fps - spent));
+        }
+        const int key = cv::waitKey(delay) & 0xFF;
+        if (key == 27) break;
+        if (key == 'd' || key == 'D') debug = !debug;
     }
-    return 0;
+    if (!output.empty()) std::cout << "Wrote " << frames << " frames to " << output << "\n";
+    return frames > 0 ? 0 : 1;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string video, output;
+    bool debug = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--video" && i + 1 < argc) video = argv[++i];
+        else if (arg == "--output" && i + 1 < argc) output = argv[++i];
+        else if (arg == "--debug") debug = true;
+        else {
+            const bool help = arg == "--help" || arg == "-h";
+            (help ? std::cout : std::cerr) << USAGE;
+            return help ? 0 : 1;
+        }
+    }
+    try {
+        return run(video, output, debug);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << "\n";
+        return 1;
+    }
 }

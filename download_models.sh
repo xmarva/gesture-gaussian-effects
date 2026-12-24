@@ -1,24 +1,36 @@
 #!/bin/bash
+# Скачивает модели MediaPipe Hands в формате ONNX из OpenCV Zoo (лицензия Apache 2.0)
+set -euo pipefail
+cd "$(dirname "$0")"
 
-MODEL_URL="https://github.com/CMU-Perceptual-Computing-Lab/openpose_train/raw/master/experimental_models"
+# Версия закреплена, контрольные суммы проверяются
+ZOO_COMMIT="48b10fa505aeb51fbd127fc60a5c660040e823b7"
+MODEL_URL="https://media.githubusercontent.com/media/opencv/opencv_zoo/${ZOO_COMMIT}/models"
 MODEL_DIR="models"
 
-download_model() {
-    local type=$1
-    local model_name=$2
-    local output_path=$3
-    
-    echo "Downloading ${model_name}..."
-    wget -q --show-progress "${MODEL_URL}/${type}/${model_name}?raw=true" -O "${output_path}"
-    echo "Done."
+sha256() {
+    if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
 }
 
-mkdir -p "${MODEL_DIR}/pose/body_25" "${MODEL_DIR}/pose/coco" "${MODEL_DIR}/pose/mpi" "${MODEL_DIR}/face" "${MODEL_DIR}/hand"
+download_model() {
+    local name=$1 expected=$2
+    local output="${MODEL_DIR}/${name}_2023feb.onnx"
 
-download_model "body_25" "pose_iter_584000.caffemodel" "${MODEL_DIR}/pose/body_25/pose_iter_584000.caffemodel"
-download_model "coco" "pose_iter_440000.caffemodel" "${MODEL_DIR}/pose/coco/pose_iter_440000.caffemodel"
-download_model "mpi" "pose_iter_160000.caffemodel" "${MODEL_DIR}/pose/mpi/pose_iter_160000.caffemodel"
-download_model "face" "pose_iter_116000.caffemodel" "${MODEL_DIR}/face/pose_iter_116000.caffemodel"
-download_model "hand" "pose_iter_102000.caffemodel" "${MODEL_DIR}/hand/pose_iter_102000.caffemodel"
+    if [ -f "$output" ] && [ "$(sha256 "$output")" = "$expected" ]; then
+        echo "${name}: already downloaded"
+        return
+    fi
+    echo "Downloading ${name}..."
+    curl -fL --retry 3 -sS "${MODEL_URL}/${name}/${name}_2023feb.onnx" -o "${output}.part"
+    if [ "$(sha256 "${output}.part")" != "$expected" ]; then
+        rm -f "${output}.part"
+        echo "Checksum mismatch for ${name}" >&2
+        exit 1
+    fi
+    mv "${output}.part" "$output"
+}
 
-echo "All models downloaded to ${MODEL_DIR}/"
+mkdir -p "$MODEL_DIR"
+download_model palm_detection_mediapipe 78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c
+download_model handpose_estimation_mediapipe db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c
+echo "Models are in ${MODEL_DIR}/"

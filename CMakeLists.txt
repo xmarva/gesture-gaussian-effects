@@ -1,77 +1,61 @@
 cmake_minimum_required(VERSION 3.15)
-project(MagicSplats)
+project(MagicSplats CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Режим сборки (Release/Debug)
-set(CMAKE_BUILD_TYPE Release)
-
-# Пути к установленным зависимостям
-set(OPENPOSE_INSTALL_DIR "/usr/local")
-set(CAFFE_INSTALL_DIR "${OPENPOSE_INSTALL_DIR}")
+# Режим сборки по умолчанию (можно переопределить через -DCMAKE_BUILD_TYPE)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
 
 # Поиск OpenCV
-find_package(OpenCV REQUIRED COMPONENTS core highgui videoio)
-
-# Поиск OpenPose
-find_library(OPENPOSE_LIB NAMES openpose PATHS "${OPENPOSE_INSTALL_DIR}/lib")
-find_path(OPENPOSE_INCLUDE_DIR NAMES openpose/headers.hpp PATHS "${OPENPOSE_INSTALL_DIR}/include")
-
-# Поиск Caffe
-find_library(CAFFE_LIB NAMES caffe PATHS "${CAFFE_INSTALL_DIR}/lib")
-find_path(CAFFE_INCLUDE_DIR NAMES caffe/caffe.hpp PATHS "${CAFFE_INCLUDE_DIR}/include")
-
-# Проверка найденных путей
-if(NOT OPENPOSE_LIB)
-    message(FATAL_ERROR "OpenPose library not found!")
+find_package(OpenCV REQUIRED COMPONENTS core imgproc dnn highgui videoio)
+if(OpenCV_VERSION VERSION_LESS 4.10)
+    message(FATAL_ERROR "OpenCV 4.10+ is required to load the hand model, found ${OpenCV_VERSION}")
 endif()
 
-if(NOT OPENPOSE_INCLUDE_DIR)
-    message(FATAL_ERROR "OpenPose headers not found!")
-endif()
+# Путь к моделям, которые скачивает download_models.sh
+set(MODEL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/models" CACHE PATH "Directory with hand tracking models")
+configure_file(include/config.h.in config.h @ONLY)
 
-include_directories(
-    ${OpenCV_INCLUDE_DIRS}
-    ${OPENPOSE_INCLUDE_DIR}
-    ${CAFFE_INCLUDE_DIR}
+# Логика эффекта, общая для приложения и тестов
+add_library(magic_core STATIC
+    src/Gesture.cpp
+    src/HandEffects.cpp
+    src/HandTracker.cpp
+    src/MagicBlob.cpp
 )
+target_include_directories(magic_core PUBLIC
+    src
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(magic_core PUBLIC ${OpenCV_LIBS})
 
 # Основной исполняемый файл
 add_executable(${PROJECT_NAME} src/main.cpp)
-target_link_libraries(${PROJECT_NAME} PRIVATE
-    ${OpenCV_LIBS}
-    ${OPENPOSE_LIB}
-    ${CAFFE_LIB}
-    pthread
-    stdc++fs
-)
+target_link_libraries(${PROJECT_NAME} PRIVATE magic_core)
 
-# Тесты
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_opencv.cpp")
-    enable_testing()
+# Тесты (отключаются через -DBUILD_TESTING=OFF)
+include(CTest)
+if(BUILD_TESTING)
     find_package(GTest REQUIRED)
-    
-    add_executable(${PROJECT_NAME}_test tests/test_opencv.cpp)
+
+    add_executable(${PROJECT_NAME}_test
+        tests/test_opencv.cpp
+        tests/test_gaussian.cpp
+        tests/test_gesture.cpp
+        tests/test_effects.cpp
+        tests/test_tracker.cpp
+    )
+    target_compile_definitions(${PROJECT_NAME}_test PRIVATE
+        TEST_IMAGES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/imgs"
+    )
     target_link_libraries(${PROJECT_NAME}_test PRIVATE
-        ${OpenCV_LIBS}
+        magic_core
         GTest::GTest
         GTest::Main
     )
     add_test(NAME ${PROJECT_NAME}_test COMMAND ${PROJECT_NAME}_test)
 endif()
-
-# Копирование моделей
-add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${PROJECT_NAME}>/models"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_SOURCE_DIR}/models"
-        "$<TARGET_FILE_DIR:${PROJECT_NAME}>/models"
-    COMMENT "Copying models..."
-)
-
-# Информация о конфигурации
-message(STATUS "OpenPose library: ${OPENPOSE_LIB}")
-message(STATUS "OpenPose includes: ${OPENPOSE_INCLUDE_DIR}")
-message(STATUS "Caffe library: ${CAFFE_LIB}")
-message(STATUS "Caffe includes: ${CAFFE_INCLUDE_DIR}")
