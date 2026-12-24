@@ -1,6 +1,6 @@
 #pragma once
 
-#include <opencv2/opencv.hpp>
+#include <opencv2/core.hpp>
 #include <vector>
 
 constexpr int WIDTH = 1280;
@@ -19,3 +19,4 @@ struct MagicBlob {
 
 std::vector<MagicBlob> create_blobs(int count);
 void update_blobs(std::vector<MagicBlob>& blobs, float dt);
+cv::Mat render_blobs(const std::vector<MagicBlob>& blobs, cv::Size size);
