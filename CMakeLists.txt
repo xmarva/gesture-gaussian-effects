@@ -10,16 +10,32 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 # Поиск OpenCV
-find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui videoio)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc dnn highgui videoio)
+if(OpenCV_VERSION VERSION_LESS 4.10)
+    message(FATAL_ERROR "OpenCV 4.10+ is required to load the hand model, found ${OpenCV_VERSION}")
+endif()
+
+# Путь к моделям, которые скачивает download_models.sh
+set(MODEL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/models" CACHE PATH "Directory with hand tracking models")
+configure_file(include/config.h.in config.h @ONLY)
 
 # Логика эффекта, общая для приложения и тестов
-add_library(magic_blob STATIC src/MagicBlob.cpp)
-target_include_directories(magic_blob PUBLIC src ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(magic_blob PUBLIC ${OpenCV_LIBS})
+add_library(magic_core STATIC
+    src/Gesture.cpp
+    src/HandEffects.cpp
+    src/HandTracker.cpp
+    src/MagicBlob.cpp
+)
+target_include_directories(magic_core PUBLIC
+    src
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(magic_core PUBLIC ${OpenCV_LIBS})
 
 # Основной исполняемый файл
 add_executable(${PROJECT_NAME} src/main.cpp)
-target_link_libraries(${PROJECT_NAME} PRIVATE magic_blob)
+target_link_libraries(${PROJECT_NAME} PRIVATE magic_core)
 
 # Тесты (отключаются через -DBUILD_TESTING=OFF)
 include(CTest)
@@ -29,9 +45,15 @@ if(BUILD_TESTING)
     add_executable(${PROJECT_NAME}_test
         tests/test_opencv.cpp
         tests/test_gaussian.cpp
+        tests/test_gesture.cpp
+        tests/test_effects.cpp
+        tests/test_tracker.cpp
+    )
+    target_compile_definitions(${PROJECT_NAME}_test PRIVATE
+        TEST_IMAGES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/imgs"
     )
     target_link_libraries(${PROJECT_NAME}_test PRIVATE
-        magic_blob
+        magic_core
         GTest::GTest
         GTest::Main
     )
