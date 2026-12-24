@@ -1,153 +1,169 @@
 #include <gtest/gtest.h>
+#include "../src/Gesture.hpp"
 #include "../src/HandEffects.hpp"
 #include "synthetic_hand.hpp"
 
-#include <algorithm>
+#include <map>
 
 namespace {
 
 const cv::Size AREA(1280, 720);
-constexpr float DT = 0.03f;
+constexpr float DT = 1 / 30.0f;
+const Gesture ALL[] = {Gesture::Point, Gesture::Victory, Gesture::Palm, Gesture::Fist,
+                       Gesture::Pinch, Gesture::Ok,      Gesture::Rock};
 
-Hand hand_with(Gesture gesture, cv::Point2f wrist = cv::Point2f(400, 400)) {
-    Hand hand = make_hand(true, true, true, true, wrist);
+// Рука в позе, которая соответствует жесту
+Hand hand_with(Gesture gesture, cv::Point2f wrist = cv::Point2f(640, 520)) {
+    Hand hand;
+    switch (gesture) {
+        case Gesture::Point:   hand = make_hand(true, false, false, false, wrist); break;
+        case Gesture::Victory: hand = make_hand(true, true, false, false, wrist); break;
+        case Gesture::Fist:    hand = make_hand(false, false, false, false, wrist); break;
+        case Gesture::Rock:    hand = make_hand(true, false, false, true, wrist); break;
+        case Gesture::Pinch:
+        case Gesture::Ok:      hand = transformed(make_touching_hand(gesture == Gesture::Ok), 0, 1, false);
+                               for (auto& p : hand.points) p += cv::Point3f(wrist.x - 640, wrist.y - 360, 0);
+                               break;
+        default:               hand = make_hand(true, true, true, true, wrist); break;
+    }
     hand.gesture = gesture;
     return hand;
-}
-
-double mean_distance(HandEffects& effects, cv::Point2f to) {
-    double sum = 0;
-    for (const auto& blob : effects.blobs()) sum += cv::norm(blob.position - to);
-    return sum / effects.blobs().size();
 }
 
 void run(HandEffects& effects, const std::vector<Hand>& hands, int frames) {
     for (int i = 0; i < frames; ++i) effects.update(hands, DT);
 }
 
-// Пятна сеткой по кадру, неподвижные
-void spread_out(HandEffects& effects) {
-    auto& blobs = effects.blobs();
-    for (size_t i = 0; i < blobs.size(); ++i) {
-        blobs[i].position = cv::Point2f(140 + 250 * (i % 5), 120 + 240 * (i / 5));
-        blobs[i].velocity = cv::Point2f(0, 0);
+// Чистый свет эффекта, без видео и без фоновых пятен
+cv::Mat light(HandEffects& effects) {
+    cv::Mat image = effects.render(cv::Mat::zeros(AREA, CV_8UC3));
+    image.convertTo(image, CV_32F);
+    return image;
+}
+
+// Средний свет за секунду: сглаживает мерцание и случайные частицы
+cv::Mat average_light(Gesture gesture) {
+    HandEffects effects(AREA, 0);
+    run(effects, {hand_with(gesture)}, 30);
+    cv::Mat sum = cv::Mat::zeros(AREA, CV_32FC3);
+    for (int i = 0; i < 10; ++i) {
+        run(effects, {hand_with(gesture)}, 3);
+        sum += light(effects) / 10;
     }
+    return sum;
 }
 
 }  // namespace
 
-TEST(EffectTests, NothingHappensWithoutGesture) {
-    HandEffects effects(AREA);
-    run(effects, {hand_with(Gesture::None)}, 50);
-    EXPECT_TRUE(effects.sparks().empty());
-    for (const auto& blob : effects.blobs()) {
-        EXPECT_LT(cv::norm(blob.velocity), 6);
-        EXPECT_EQ(blob.radius, BLOB_RADIUS);
+TEST(EffectTests, IdleSceneHasOnlyBlobs) {
+    HandEffects effects(AREA), empty(AREA, 0);
+    run(effects, {hand_with(Gesture::None)}, 10);
+    EXPECT_EQ(effects.active(), 0u);
+    EXPECT_GT(cv::norm(light(effects), cv::NORM_INF), 0);
+    EXPECT_EQ(cv::norm(light(empty), cv::NORM_INF), 0);
+}
+
+TEST(EffectTests, GesturesLookDifferent) {
+    std::map<Gesture, cv::Mat> looks;
+    for (Gesture gesture : ALL) {
+        cv::Mat look = average_light(gesture);
+        ASSERT_GT(cv::mean(look)[0] + cv::mean(look)[1] + cv::mean(look)[2], 3) << gesture_name(gesture) << " is too dark";
+        cv::normalize(look.reshape(1), look);
+        looks[gesture] = look;
     }
-}
-
-TEST(EffectTests, FistGathersBlobs) {
-    HandEffects effects(AREA);
-    spread_out(effects);
-    const Hand hand = hand_with(Gesture::Fist);
-    const double before = mean_distance(effects, hand.palm());
-    run(effects, {hand}, 90);
-    EXPECT_LT(mean_distance(effects, hand.palm()), before / 3);
-}
-
-TEST(EffectTests, PalmPushesBlobsAwayWithOneFlash) {
-    HandEffects effects(AREA);
-    const Hand hand = hand_with(Gesture::Palm);
-    for (auto& blob : effects.blobs()) {
-        blob.position = hand.palm() + blob.velocity * 10;  // рядом с ладонью
-        blob.velocity = cv::Point2f(0, 0);
-    }
-    const double before = mean_distance(effects, hand.palm());
-    run(effects, {hand}, 1);
-    const size_t flash = effects.sparks().size();
-    EXPECT_GT(flash, 0u);
-    run(effects, {hand}, 20);
-    EXPECT_GT(mean_distance(effects, hand.palm()), before + 100);
-    EXPECT_LE(effects.sparks().size(), flash) << "Flash must not repeat while the palm is open";
-}
-
-TEST(EffectTests, PinchGrabsNearestBlobAndThrowsIt) {
-    HandEffects effects(AREA);
-    spread_out(effects);
-    Hand hand = hand_with(Gesture::Pinch);
-    auto move_to = [&](cv::Point2f p) { set_point(hand, THUMB_TIP, p); set_point(hand, INDEX_TIP, p); };
-
-    move_to({150, 130});  // рядом с пятном 0
-    run(effects, {hand}, 20);
-    for (int x = 150; x <= 550; x += 20) {
-        move_to(cv::Point2f(x, 130));
-        run(effects, {hand}, 1);
-    }
-    const auto& blob = effects.blobs()[0];
-    EXPECT_LT(cv::norm(blob.position - cv::Point2f(550, 130)), 80) << "Blob does not follow the fingers";
-    EXPECT_LT(cv::norm(effects.blobs()[14].position - cv::Point2f(1140, 600)), 80) << "Extra blob moved";
-
-    hand.gesture = Gesture::None;
-    const float x = blob.position.x;
-    run(effects, {hand}, 10);
-    EXPECT_GT(blob.position.x, x + 80) << "Released blob must keep flying";
-}
-
-TEST(EffectTests, TwoHandsGrabDifferentBlobs) {
-    HandEffects effects(AREA, 2);
-    Hand left = hand_with(Gesture::Pinch, {300, 400}), right = hand_with(Gesture::Pinch, {1000, 400});
-    right.id = 2;
-    run(effects, {left, right}, 40);
-    EXPECT_GT(cv::norm(effects.blobs()[0].position - effects.blobs()[1].position), 500);
-}
-
-TEST(EffectTests, OkBuildsRing) {
-    HandEffects effects(AREA);
-    const Hand hand = hand_with(Gesture::Ok, {640, 420});
-    run(effects, {hand}, 60);
-    for (const auto& blob : effects.blobs()) {
-        EXPECT_NEAR(cv::norm(blob.position - hand.palm()), 1.6 * hand.size(), 0.2 * hand.size());
-    }
-}
-
-TEST(EffectTests, RockPulsesAndShiftsColors) {
-    HandEffects effects(AREA);
-    const float hue = effects.blobs()[0].hue;
-    float widest = 0;
-    for (int i = 0; i < 30; ++i) {
-        effects.update({hand_with(Gesture::Rock)}, DT);
-        widest = std::max(widest, effects.blobs()[0].radius);
-    }
-    EXPECT_NEAR(effects.blobs()[0].hue, hue + 240, 2);
-    EXPECT_GT(widest, 1.3f * BLOB_RADIUS);
-
-    run(effects, {}, 1);
-    EXPECT_EQ(effects.blobs()[0].radius, BLOB_RADIUS) << "Size must return to normal";
-}
-
-TEST(EffectTests, SparksAppearAtFingertipsAndFade) {
-    for (Gesture gesture : {Gesture::Point, Gesture::Victory}) {
-        HandEffects effects(AREA);
-        const Hand hand = hand_with(gesture);
-        run(effects, {hand}, 1);
-        ASSERT_FALSE(effects.sparks().empty()) << static_cast<int>(gesture);
-        for (const auto& spark : effects.sparks()) {
-            const double distance = std::min(cv::norm(spark.position - hand.at(INDEX_TIP)),
-                                             cv::norm(spark.position - hand.at(MIDDLE_TIP)));
-            EXPECT_LT(distance, 15);
+    for (const auto& a : looks)
+        for (const auto& b : looks) {
+            if (a.first >= b.first) continue;
+            // Косинус угла между картинками. Один и тот же эффект в двух прогонах
+            // даёт 0.99, самые похожие разные (Point и Victory) - около 0.86
+            EXPECT_LT(a.second.dot(b.second), 0.92) << gesture_name(a.first) << " looks like " << gesture_name(b.first);
         }
-        run(effects, {hand}, 500);
-        EXPECT_LE(effects.sparks().size(), 400u);
-        run(effects, {}, 60);
-        EXPECT_TRUE(effects.sparks().empty()) << "Sparks must fade out";
+}
+
+TEST(EffectTests, PaletteFitsTheEffect) {
+    auto tint = [](Gesture gesture) { return cv::mean(average_light(gesture)); };  // B, G, R
+    const cv::Scalar lightning = tint(Gesture::Victory), circle = tint(Gesture::Palm);
+    const cv::Scalar flame = tint(Gesture::Fist), star = tint(Gesture::Pinch);
+    EXPECT_GT(lightning[0], 1.2 * lightning[2]) << "Lightning must be blue";
+    EXPECT_GT(circle[2], 1.5 * circle[0]) << "Magic circle must be golden";
+    EXPECT_GT(flame[2], 1.4 * flame[1]) << "Flame must be red";
+    EXPECT_GT(star[1], 1.5 * star[2]) << "Star must be green";
+}
+
+TEST(EffectTests, LightStaysNearTheHand) {
+    for (Gesture gesture : {Gesture::Point, Gesture::Victory, Gesture::Palm, Gesture::Fist, Gesture::Pinch}) {
+        HandEffects effects(AREA, 0);
+        const Hand hand = hand_with(gesture, {300, 520});
+        run(effects, {hand}, 30);
+        const cv::Mat image = light(effects);
+        const cv::Scalar near = cv::mean(image(cv::Rect(100, 150, 400, 400)));
+        const cv::Scalar far = cv::mean(image(cv::Rect(860, 150, 400, 400)));
+        EXPECT_GT(near[0] + near[1] + near[2], 10 * (far[0] + far[1] + far[2]) + 1) << gesture_name(gesture);
     }
 }
 
-TEST(EffectTests, RenderFitsAnyFrameSize) {
-    for (cv::Size area : {cv::Size(500, 293), cv::Size(1920, 1080)}) {
-        HandEffects effects(area);
-        run(effects, {hand_with(Gesture::Point, {5, 5})}, 5);
-        EXPECT_EQ(effects.render().size(), area);
-        EXPECT_GT(cv::norm(effects.render(), cv::NORM_INF), 0);
+TEST(EffectTests, EffectsFadeAfterTheGesture) {
+    for (Gesture gesture : ALL) {
+        HandEffects effects(AREA, 0);
+        run(effects, {hand_with(gesture)}, 60);
+        EXPECT_EQ(effects.active(), 1u) << gesture_name(gesture);
+        run(effects, {}, 1);
+        EXPECT_EQ(effects.active(), 1u) << gesture_name(gesture) << " must not vanish at once";
+        run(effects, {}, 150);
+        EXPECT_EQ(effects.active(), 0u) << gesture_name(gesture) << " never ends";
+        EXPECT_EQ(cv::norm(light(effects), cv::NORM_INF), 0);
     }
+}
+
+TEST(EffectTests, ReleasedStarFliesOn) {
+    HandEffects effects(AREA, 0);
+    for (int x = 200; x <= 500; x += 20) run(effects, {hand_with(Gesture::Pinch, cv::Point2f(x, 520))}, 1);
+    auto center = [&] {  // центр зелёного света по горизонтали
+        const cv::Mat image = light(effects);
+        double sum = 0, weighted = 0;
+        for (int y = 0; y < image.rows; ++y)
+            for (int x = 0; x < image.cols; ++x) {
+                const float green = image.at<cv::Vec3f>(y, x)[1];
+                sum += green;
+                weighted += green * x;
+            }
+        return weighted / sum;
+    };
+    const double before = center();
+    run(effects, {hand_with(Gesture::None, {500, 520})}, 12);
+    EXPECT_GT(center(), before + 100);
+}
+
+TEST(EffectTests, HandsHaveSeparateEffects) {
+    HandEffects effects(AREA, 0);
+    Hand left = hand_with(Gesture::Fist, {300, 520}), right = hand_with(Gesture::Pinch, {1000, 520});
+    right.id = 2;
+    run(effects, {left, right}, 30);
+    EXPECT_EQ(effects.active(), 2u);
+    const cv::Mat image = light(effects);
+    const cv::Scalar fire = cv::mean(image(cv::Rect(150, 150, 350, 400)));
+    const cv::Scalar star = cv::mean(image(cv::Rect(800, 150, 350, 400)));
+    EXPECT_GT(fire[2], fire[1]);
+    EXPECT_GT(star[1], star[2]);
+}
+
+TEST(EffectTests, SceneDimsDuringTheEffect) {
+    HandEffects effects(AREA, 0);
+    const cv::Mat frame(AREA, CV_8UC3, cv::Scalar::all(200));
+    const cv::Rect corner(1200, 640, 80, 80);
+    const double idle = cv::mean(effects.render(frame)(corner))[1];
+    run(effects, {hand_with(Gesture::Point, {300, 400})}, 30);
+    EXPECT_LT(cv::mean(effects.render(frame)(corner))[1], idle / 2);
+    run(effects, {}, 200);
+    EXPECT_NEAR(cv::mean(effects.render(frame)(corner))[1], idle, 1) << "Light must come back";
+}
+
+TEST(EffectTests, AnyFrameSizeAndHandPosition) {
+    for (cv::Size area : {cv::Size(160, 120), cv::Size(500, 293), cv::Size(1920, 1080)})
+        for (Gesture gesture : ALL)
+            for (cv::Point2f wrist : {cv::Point2f(5, 5), cv::Point2f(-400, 3000)}) {
+                HandEffects effects(area);
+                run(effects, {hand_with(gesture, wrist)}, 12);
+                EXPECT_EQ(effects.render(cv::Mat::zeros(area, CV_8UC3)).size(), area);
+            }
 }

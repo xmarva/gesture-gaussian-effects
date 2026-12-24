@@ -1,28 +1,30 @@
 # gesture-gaussian-effects
 
-Real-time hand gestures that control glowing blobs and sparks on top of webcam video. Written in C++17 with OpenCV; hands are tracked with the MediaPipe Hands models.
+Real-time hand gestures that cast glowing effects on top of webcam video: lightning, fire, magic circles, fireworks. Written in C++17 with OpenCV; hands are tracked with the MediaPipe Hands models.
 
-> **Status:** early prototype. The glow is a Gaussian blur, not 3D Gaussian Splatting.
+<p align="center">
+  <img src="imgs/demo/demo.webp" width="800" alt="Seven hand gestures, each with its own glowing effect">
+</p>
 
 ## Gestures
 
-| Gesture | Pose | Effect |
-|---|---|---|
-| Point | Index finger up | Trail of sparks behind the fingertip |
-| Victory | Index and middle fingers up | Spark fountains from both fingertips |
-| Palm | Four fingers straight | Flash, blobs fly away from the hand |
-| Fist | All fingers curled, thumb tucked | Blobs swirl around the fist |
-| Pinch | Thumb and index finger touch | Nearest blob flies to the fingers; open them to throw it |
-| Ok | Pinch with the other three fingers straight | Blobs form a rotating ring |
-| Rock | Index finger and pinky up | Blobs pulse and cycle through colors |
+| Gesture | Pose | Effect | |
+|---|---|---|---|
+| Point | Index finger up | **Light ribbons.** Three comets weave neon ribbons around the fingertip; move the hand to stretch them | <img src="imgs/demo/point.webp" width="200" alt="Point effect"> |
+| Victory | Index and middle fingers up | **Lightning.** Electric arcs jump between the two fingertips and strike outwards | <img src="imgs/demo/victory.webp" width="200" alt="Victory effect"> |
+| Palm | Four fingers straight | **Magic circle.** A golden circle of runes unfolds in front of the palm, spins and sways | <img src="imgs/demo/palm.webp" width="200" alt="Palm effect"> |
+| Fist | All fingers curled, thumb tucked | **Fire.** The fist burns, embers fly up | <img src="imgs/demo/fist.webp" width="200" alt="Fist effect"> |
+| Pinch | Thumb and index finger touch | **Star.** An emerald star is born between the fingers; open them to throw it, and it bursts | <img src="imgs/demo/pinch.webp" width="200" alt="Pinch effect"> |
+| Ok | Pinch with the other three fingers straight | **Soap bubbles.** Iridescent bubbles float out of the ring of fingers and pop | <img src="imgs/demo/ok.webp" width="200" alt="Ok effect"> |
+| Rock | Index finger and pinky up | **Fireworks.** Rockets launch from both fingertips and burst in different colors | <img src="imgs/demo/rock.webp" width="200" alt="Rock effect"> |
 
-Up to two hands are tracked at once. Without a gesture the blobs drift and are pulled back toward the center of the frame.
+Up to two hands are tracked at once, each with its own effect. The scene dims while an effect is running. Without a gesture, soft glowing blobs drift over the video.
 
 ## How It Works
 1. `HandTracker` finds a palm and then 21 points of the hand. While the hand stays in view, the search area comes from the previous frame, so the palm detector runs only for new hands.
 2. `classify_gesture` compares finger bends and distances relative to the palm size, so rotation and scale do not matter. `GestureFilter` switches the gesture only after 3 identical frames.
-3. `HandEffects` applies the gesture to blobs and sparks and draws the glow.
-4. `main` blends the result with the video.
+3. `HandEffects` starts an effect for every hand and gesture and lets the old one burn out when the gesture changes. The effects themselves are in `GestureEffect.cpp`.
+4. `GlowCanvas` collects the light. Lines and sparks go to a sharp layer; glow, fire and halos are 2D Gaussian splats added up in a quarter-resolution floating-point layer. The sum saturates smoothly, like film, and is added to the video.
 
 ## Project Structure
 ```
@@ -32,11 +34,14 @@ Up to two hands are tracked at once. Without a gesture the blobs drift and are p
 │   ├── Hand.hpp          # Hand points and gesture list
 │   ├── HandTracker.*     # Palm detection and hand points
 │   ├── Gesture.*         # Gesture recognition
-│   ├── HandEffects.*     # What each gesture does
-│   └── MagicBlob.*       # Blob physics, colors and glow
+│   ├── HandEffects.*     # Starts, stops and draws the effects
+│   ├── GestureEffect.*   # The seven effects
+│   ├── GlowCanvas.*      # Gaussian splats, glowing lines, blending
+│   └── MagicBlob.*       # Background blobs
 ├── include/config.h.in   # Path to the models, filled in by CMake
 ├── tests/                # GoogleTest suite
 ├── imgs/gestures.gif     # Recorded hand, used by the tests
+├── imgs/demo/            # Demo for this page
 ├── download_models.sh    # Fetches the hand models (8 MB)
 ├── CMakeLists.txt        # Build configuration
 └── Dockerfile            # Ubuntu 26.04 build environment
@@ -96,7 +101,7 @@ cmake --build . -j4
 | Option | Meaning |
 |---|---|
 | `--video FILE` | Read a video file instead of the webcam |
-| `--output FILE` | Write the result to a video file instead of showing it |
+| `--output FILE` | Write the result to a video file. With the webcam the window stays open and `Esc` ends the recording |
 | `--debug` | Draw hand points and gesture names |
 
 Keys: `Esc` quits, `D` toggles the debug view.
@@ -113,10 +118,10 @@ There is no config file. Change the constants in the source and rebuild:
 | `COLOR_SPEED` | `src/MagicBlob.cpp` | Hue change, degrees per frame |
 | `GROUP_FORCE` | `src/MagicBlob.cpp` | Strength of the pull toward the center |
 | `SPREAD_INTERVAL` | `src/MagicBlob.cpp` | Period of the pull pulsation, seconds of animation time |
-| `GLOW_SIGMA` | `src/MagicBlob.cpp` | Glow softness (blur sigma, pixels) |
 | `STRAIGHT_COS`, `CURLED_COS` | `src/Gesture.cpp` | How straight or bent a finger must be |
 | `TOUCH_DISTANCE` | `src/Gesture.cpp` | Pinch sensitivity, share of the palm size |
-| `MAX_SPARKS`, `SPARK_LIFETIME` | `src/HandEffects.cpp` | Number and lifetime of sparks |
+| `IDLE_BRIGHTNESS`, `SHOW_BRIGHTNESS` | `src/HandEffects.cpp` | Video brightness without an effect and during one |
+| `EXPOSURE` | `src/GlowCanvas.cpp` | Glow strength: the lower the value, the faster light turns white |
 
 The camera index (`0`) is set in `src/main.cpp`.
 
@@ -126,8 +131,8 @@ The camera index (`0`) is set in `src/main.cpp`.
 cd build
 ctest -V
 
-# Check blob physics, colors and rendering
-./MagicSplats_test --gtest_filter='BlobTests.*'
+# Check blob physics, colors and light rendering
+./MagicSplats_test --gtest_filter='BlobTests.*:CanvasTests.*'
 
 # Check gestures and effects
 ./MagicSplats_test --gtest_filter='GestureTests.*:EffectTests.*'
